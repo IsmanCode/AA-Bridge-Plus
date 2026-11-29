@@ -1,5 +1,10 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="AA Bridge" width="480" />
+  <a href="#download"><img src="docs/logo.svg" alt="AA Bridge" width="480" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/alimorgaan/AA-Bridge/releases/latest"><img src="https://img.shields.io/github/downloads/alimorgaan/AA-Bridge/total?label=downloads&color=0F766E" alt="Downloads" /></a>
+  <a href="https://github.com/alimorgaan/AA-Bridge/stargazers"><img src="https://img.shields.io/github/stars/alimorgaan/AA-Bridge?style=flat&color=0F766E" alt="Stars" /></a>
 </p>
 
 AA Bridge brings Android Auto to cars whose screen only supports CarbitLink (also called EasyConnection) or QDLink phone mirroring.
@@ -9,6 +14,12 @@ The app runs on your phone. It starts a local Android Auto session and sends it 
 <p align="center">
   <img src="docs/screenshots/android-auto-starting.webp" alt="Android Auto starting on the screen of a 2026 Geely Emgrand" width="640" />
 </p>
+
+## Download
+
+Download [AA-Bridge.apk](https://github.com/alimorgaan/AA-Bridge/releases/latest/download/AA-Bridge.apk), the latest release. Android asks once to allow installs from your browser or chat app. The app checks for updates by itself.
+
+If AA Bridge works in your car, star this repo. It helps other owners find it.
 
 ## Screenshots
 
@@ -33,10 +44,6 @@ The app runs on your phone. It starts a local Android Auto session and sends it 
 - An Android 10 or newer phone with Android Auto
 - A car whose screen has CarbitLink, EasyConnection or QDLink
 - A USB data cable, or Wi-Fi turned on for wireless
-
-## Download
-
-Download [AA-Bridge.apk](https://github.com/alimorgaan/AA-Bridge/releases/latest/download/AA-Bridge.apk), the latest release. Android asks once to allow installs from your browser or chat app. The app checks for updates by itself.
 
 ## Setup
 
