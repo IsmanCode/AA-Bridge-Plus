@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="#download"><img src="docs/logo.svg" alt="AA Bridge" width="480" /></a>
+  <a href="#download"><img src="docs/social-preview.jpg" alt="AA Bridge: Android Auto on CarbitLink and QDLink car screens. Reported working on Geely, Chery, Changan, BAIC and Livan." width="100%" /></a>
 </p>
 
 <p align="center">
@@ -11,10 +11,6 @@ AA Bridge brings Android Auto to cars whose screen only supports CarbitLink (als
 
 The app runs on your phone. It starts a local Android Auto session and sends it to the car, over a USB cable or wirelessly over Wi-Fi Direct. Touches on the car screen go back to Android Auto.
 
-<p align="center">
-  <img src="docs/screenshots/android-auto-starting.webp" alt="Android Auto starting on the screen of a 2026 Geely Emgrand" width="640" />
-</p>
-
 ## Download
 
 Download [AA-Bridge.apk](https://github.com/alimorgaan/AA-Bridge/releases/latest/download/AA-Bridge.apk), the latest release. Android asks once to allow installs from your browser or chat app. The app checks for updates by itself.
@@ -24,14 +20,13 @@ If AA Bridge works in your car, star this repo. It helps other owners find it.
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/home-searching.png" alt="AA Bridge looking for the car" height="440" />
-  <img src="docs/screenshots/nearby-cars.jpg" alt="Choosing the car from the Nearby cars list, with the car screen on its phone-link page" height="440" />
-  <img src="docs/screenshots/home-connected.jpg" alt="AA Bridge connected, with Android Auto on the car screen" height="440" />
+  <img src="docs/screenshots/android-auto-starting.webp" alt="Android Auto starting on the screen of a 2026 Geely Emgrand" width="480" />
 </p>
+<p align="center"><sub>2026 Geely Emgrand (head unit EC-KY-4350).</sub></p>
 <p align="center">
-  <img src="docs/screenshots/car-screen.jpg" alt="Android Auto with Google Maps and media on the car screen" width="640" />
+  <img src="docs/screenshots/home-searching.png" alt="AA Bridge looking for the car" height="280" />
+  <img src="docs/screenshots/home-connected.jpg" alt="AA Bridge connected, with Android Auto on the car screen" height="280" />
 </p>
-<p align="center"><sub>2026 Geely Emgrand (head unit EC-KY-4350), connected wirelessly.</sub></p>
 
 ## Will it work in my car?
 
