@@ -48,6 +48,8 @@ If AA Bridge works in your car, star this repo. It helps other owners find it.
 
 ## Setup
 
+Video guide in Egyptian Arabic: [Facebook](https://www.facebook.com/AliM.morgaan/videos/opensource-carbitlink-androidauto/1194070902984423/) or [Instagram](https://www.instagram.com/reel/DfsoA1Px5fV/).
+
 The app walks you through this the first time:
 
 1. Allow notifications, location and the microphone.
