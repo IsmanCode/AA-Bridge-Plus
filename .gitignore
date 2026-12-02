@@ -27,6 +27,10 @@ keystore.properties
 *.pcapng
 usbmon-*.log
 .claude/
+.serena/
+
+# Local planning / AI session notes (not part of the distributed project)
+docs/superpowers/
 
 # raw device logcat dumps (contain car/device IDs)
 cl*.txt
