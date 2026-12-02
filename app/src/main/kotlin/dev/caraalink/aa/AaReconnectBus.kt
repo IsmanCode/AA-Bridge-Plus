@@ -13,4 +13,8 @@ package dev.caraalink.aa
 object AaReconnectBus {
     @Volatile
     var onVideoSettingsChanged: (() -> Unit)? = null
+
+    /** Fired when the phone-side Split Panel dialog changes split/panel settings. */
+    @Volatile
+    var onSplitSettingsChanged: (() -> Unit)? = null
 }

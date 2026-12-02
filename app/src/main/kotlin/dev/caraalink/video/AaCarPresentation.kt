@@ -5,6 +5,8 @@ import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Display
@@ -22,6 +24,13 @@ import android.widget.TextView
  * letterboxed to its real resolution, with touches forwarded live
  * (down/move/up) rather than replayed as a synthesized stroke -- AA expects
  * real-time touch, not a single gesture like phone mirroring does.
+ *
+ * When [splitRatio] > 0 the layout becomes two side-by-side panels separated
+ * by a draggable [SplitLayout] divider. The left panel shows the AA video;
+ * the right panel is a black placeholder ready to host a second content view
+ * (phone mirror, widget, etc.) wired through [onRightPanel]. Both panels use
+ * addOnLayoutChangeListener so their content scales to whatever width the
+ * divider currently gives them — no extra wiring needed.
  */
 class AaCarPresentation(
     context: Context,
@@ -44,6 +53,29 @@ class AaCarPresentation(
     private val heightMargin: Int = 0,
     private val onSurface: (Surface?) -> Unit,
     private val onTouch: (pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit,
+    /**
+     * 0f  = full-screen AA (original behaviour, no layout change).
+     * 0.2–0.8 = split mode: fraction of total screen width given to the AA
+     * panel. The right panel is sized to the remainder minus the divider bar.
+     */
+    private val splitRatio: Float = 0f,
+    /** Fired when the user drags the divider; persist the new ratio here. */
+    private val onSplitRatioChanged: ((Float) -> Unit)? = null,
+    /** Optional: populate the right panel with custom content (phone mirror, etc.). */
+    private val onRightPanel: ((FrameLayout) -> Unit)? = null,
+    /**
+     * Called when the user drags either side below 10%.
+     * [rightPanelTakingOver] = true  → right panel expanded to fill → save a
+     *   tiny AA ratio and rebuild so the right panel nearly fills the screen.
+     * [rightPanelTakingOver] = false → right panel collapsed → disable split.
+     */
+    private val onCollapse: ((rightPanelTakingOver: Boolean) -> Unit)? = null,
+    /**
+     * Called when the user changes a display setting (fill mode, frame rate,
+     * or the split toggle) from the HU settings overlay — the caller should
+     * call showAa() again to pick up the new settings.
+     */
+    private val onSettingsNeedReload: (() -> Unit)? = null,
 ) : Presentation(context, display) {
 
     private var surface: Surface? = null
@@ -52,6 +84,92 @@ class AaCarPresentation(
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val aaPanel = buildAaPanel()
+        val outerRoot = FrameLayout(context)
+        if (splitRatio > 0f) {
+            val dividerPx = dp(10)
+            // When swapped: app panel is left, AA is right. SplitLayout's ratio
+            // always means "fraction given to child 0 (left)", so we invert it so
+            // the AA panel keeps the same visual width regardless of which side it's on.
+            val swapped = dev.caraalink.settings.AppSettings.splitSwapped(context)
+            val layoutRatio = if (swapped) 1f - splitRatio else splitRatio
+            val split = SplitLayout(
+                context, layoutRatio, dividerPx,
+                onRatioChanged = { newRatio ->
+                    // Convert back to "AA panel fraction" before persisting.
+                    val aaRatio = if (swapped) 1f - newRatio else newRatio
+                    onSplitRatioChanged?.invoke(aaRatio)
+                },
+                onCollapse = { collapsingLeft ->
+                    // Child 0 = AA when !swapped, right panel when swapped.
+                    // "right panel taking over" = left child (AA) collapsed XOR
+                    // panels are swapped (then left child is the right panel).
+                    onCollapse?.invoke(collapsingLeft xor swapped)
+                },
+            )
+            val rightPanel = FrameLayout(context).apply {
+                setBackgroundColor(Color.parseColor("#0A0E12"))
+            }
+            onRightPanel?.invoke(rightPanel)
+            if (swapped) {
+                split.addView(rightPanel, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
+                split.addView(aaPanel, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
+            } else {
+                split.addView(aaPanel, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
+                split.addView(rightPanel, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            outerRoot.addView(split, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            // Swap button sits centered on the divider and follows it as it's dragged.
+            val swapBtn = swapButton()
+            outerRoot.addView(swapBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val leftChild = split.getChildAt(0)
+            fun positionSwap() {
+                if (split.width <= 0 || swapBtn.width <= 0 || outerRoot.height <= 0) return
+                val divCenterX = leftChild.right + dividerPx / 2f
+                swapBtn.translationX = divCenterX - swapBtn.width / 2f
+                swapBtn.translationY = outerRoot.height / 2f - swapBtn.height / 2f
+            }
+            split.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionSwap() }
+            outerRoot.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionSwap() }
+            outerRoot.post { positionSwap() }
+        } else {
+            outerRoot.addView(aaPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        setContentView(outerRoot)
+    }
+
+    private fun swapButton(): View = TextView(context).apply {
+        text = "⇄"
+        textSize = 18f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.parseColor("#5EEAD4"))
+        gravity = Gravity.CENTER
+        val pad = dp(10)
+        setPadding(pad, pad, pad, pad)
+        background = GradientDrawable().apply {
+            setColor(Color.argb(180, 10, 14, 18))
+            cornerRadius = dp(40).toFloat()
+        }
+        isClickable = true
+        setOnClickListener {
+            val swapped = dev.caraalink.settings.AppSettings.splitSwapped(context)
+            dev.caraalink.settings.AppSettings.setSplitSwapped(context, !swapped)
+            onSettingsNeedReload?.invoke()
+        }
+    }
+
+    /**
+     * Builds the AA video panel: a black FrameLayout containing the TextureView
+     * (sized by an OnLayoutChangeListener so it always fills its container) and
+     * the "Starting…" overlay. Extracted so the same panel works in both
+     * full-screen and split-screen layouts.
+     *
+     * Responsiveness: whenever this panel is resized — including when the split
+     * divider moves — the layout change listener recalculates the TextureView
+     * dimensions so the AA video fills the new panel size automatically.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildAaPanel(): FrameLayout {
         val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         val area = FrameLayout(context)
         val texture = TextureView(context)
@@ -133,6 +251,9 @@ class AaCarPresentation(
         }
         area.clipChildren = true
         area.addView(texture, FrameLayout.LayoutParams(0, 0, Gravity.CENTER))
+        // Responsive scaling: fires on every layout pass, including when the split
+        // divider moves and resizes this panel. Recalculates the TextureView size
+        // so the AA video always fills the available width/height.
         area.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
             val aw = r - l
             val ah = b - t
@@ -167,7 +288,7 @@ class AaCarPresentation(
         root.addView(area, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(starting, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dev.caraalink.diagnostics.PerfStats.attachHud(context, root)
-        setContentView(root)
+        return root
     }
 
     private fun dp(v: Int) = TypedValue.applyDimension(

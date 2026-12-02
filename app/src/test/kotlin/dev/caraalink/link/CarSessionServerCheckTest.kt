@@ -10,7 +10,11 @@ class CarSessionServerCheckTest {
 
     @Test
     fun `detects a listening server without connecting to it`() {
-        ServerSocket(0).use { server ->
+        // Bind to 127.0.0.1 explicitly: isListening also probes 127.0.0.1, and on macOS
+        // binding to 0.0.0.0 does not block a subsequent bind to 127.0.0.1 (unlike Linux),
+        // so the test server and the probe must share the same bind address.
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        ServerSocket(0, 1, loopback).use { server ->
             assertTrue(CarSession.isListening(server.localPort))
 
             server.soTimeout = 300

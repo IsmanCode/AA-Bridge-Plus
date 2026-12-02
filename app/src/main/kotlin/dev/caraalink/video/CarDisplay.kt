@@ -35,9 +35,18 @@ class CarDisplay(
         private set
     private var touchDownAt = 0L
 
-    /** Point the car display at a (new) encoder surface of [w]x[h]. */
-    fun attach(surface: Surface, w: Int, h: Int) = main.post {
-        val dpi = (minOf(w, h) / 720f * 213).toInt().coerceIn(120, 320)
+    /**
+     * Point the car display at a (new) encoder surface of [w]x[h].
+     *
+     * [nativeW] and [nativeH] are the car's actual screen resolution — used
+     * only for DPI calculation. When the encoder is running at a capped
+     * resolution (e.g. 832×312 for a 1920×720 XL7), the car's hardware scaler
+     * upscales the frames back to the native size, so DPI must be calibrated
+     * for the native display, not the encode buffer.  Defaults to [w]×[h]
+     * when no cap is in effect.
+     */
+    fun attach(surface: Surface, w: Int, h: Int, nativeW: Int = w, nativeH: Int = h) = main.post {
+        val dpi = (minOf(nativeW, nativeH) / 720f * 213).toInt().coerceIn(120, 320)
         val existing = carDisplay
         if (existing == null) {
             val dm = context.getSystemService(DisplayManager::class.java)
@@ -62,6 +71,12 @@ class CarDisplay(
      * AaServiceDiscovery.configFromSettings()). [onSurface]/[onTouch] wire
      * the decoder and touch forwarding; the caller (CarSession) owns the
      * actual AaSessionProbe/AaVideoDecoder/AaAudioPlayer.
+     *
+     * [splitRatio] > 0 enables split-screen mode: the AA video occupies that
+     * fraction of the screen width, with a draggable divider next to it.
+     * [onSplitRatioChanged] is called when the user drags the divider so the
+     * caller can persist the new ratio. [onRightPanel] lets the caller inject
+     * content into the right panel (phone mirror, widget, etc.).
      */
     fun showAa(
         videoWidth: Int,
@@ -70,11 +85,21 @@ class CarDisplay(
         heightMargin: Int = 0,
         onSurface: (Surface?) -> Unit,
         onTouch: (pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit,
+        splitRatio: Float = 0f,
+        onSplitRatioChanged: ((Float) -> Unit)? = null,
+        onRightPanel: ((android.widget.FrameLayout) -> Unit)? = null,
+        onCollapse: ((rightPanelTakingOver: Boolean) -> Unit)? = null,
+        onSettingsNeedReload: (() -> Unit)? = null,
     ) = main.post {
         aaVideoSize = videoWidth to videoHeight
         aaMargin = widthMargin to heightMargin
         aaOnSurface = onSurface
         aaOnTouch = onTouch
+        aaSplitRatio = splitRatio
+        aaOnSplitRatioChanged = onSplitRatioChanged
+        aaOnRightPanel = onRightPanel
+        aaOnCollapse = onCollapse
+        aaOnSettingsNeedReload = onSettingsNeedReload
         mode = Mode.AA
         showCurrent()
     }
@@ -83,6 +108,11 @@ class CarDisplay(
     private var aaMargin: Pair<Int, Int> = 0 to 0
     private var aaOnSurface: ((Surface?) -> Unit)? = null
     private var aaOnTouch: ((pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit)? = null
+    private var aaSplitRatio: Float = 0f
+    private var aaOnSplitRatioChanged: ((Float) -> Unit)? = null
+    private var aaOnRightPanel: ((android.widget.FrameLayout) -> Unit)? = null
+    private var aaOnCollapse: ((Boolean) -> Unit)? = null
+    private var aaOnSettingsNeedReload: (() -> Unit)? = null
 
     private fun showCurrent() {
         val display = carDisplay?.display ?: return
@@ -108,6 +138,11 @@ class CarDisplay(
             context, display, w, h, wm, hm,
             onSurface = { s -> aaOnSurface?.invoke(s) },
             onTouch = { pointers, actionIndex, action -> aaOnTouch?.invoke(pointers, actionIndex, action) },
+            splitRatio = aaSplitRatio,
+            onSplitRatioChanged = aaOnSplitRatioChanged,
+            onRightPanel = aaOnRightPanel,
+            onCollapse = aaOnCollapse,
+            onSettingsNeedReload = aaOnSettingsNeedReload,
         )
     }
 

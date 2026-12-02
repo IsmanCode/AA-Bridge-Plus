@@ -42,11 +42,10 @@ data class SetupProgress(
     val carConnectedOnce: Boolean,
 )
 
-/** First unfinished step, 1..4, or 5 when all are done. A running server proves developer mode is on. */
+/** First unfinished step, 1..3, or 5 when all are done. A running server proves developer mode is on. */
 fun SetupProgress.currentStep(): Int = when {
     !permissionsGranted -> 1
     !(devModeConfirmed || serverRunning) -> 2
     !serverRunning -> 3
-    !carConnectedOnce -> 4
     else -> 5
 }

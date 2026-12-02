@@ -144,8 +144,11 @@ class SocketTransport(
     }
 
     companion object {
-        /** The car only reaches us over Wi-Fi Direct; anyone on the phone's other networks is refused. */
-        internal fun acceptsInterface(name: String?): Boolean = name?.startsWith("p2p") == true
+        /** Accepts Wi-Fi Direct (p2p), phone hotspot (ap), and regular WiFi (wlan). Rejects cellular, ethernet, etc. */
+        internal fun acceptsInterface(name: String?): Boolean =
+            name?.startsWith("p2p") == true ||
+            name?.startsWith("ap") == true ||
+            name?.startsWith("wlan") == true
 
         const val PXC_PORT = 10922
         val PORTS = listOf(PXC_PORT, 10921, 10920)

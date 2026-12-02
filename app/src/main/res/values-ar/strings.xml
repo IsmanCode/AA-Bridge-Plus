@@ -64,7 +64,6 @@
     <string name="nearby_permission_body">يحتاج AA Bridge إلى إذن الأجهزة القريبة للعثور على سيارتك.</string>
     <string name="settings_wireless_car">السيارة اللاسلكية</string>
     <string name="settings_forget">إزالة</string>
-    <string name="settings_updates">البحث عن تحديثات</string>
     <string name="settings_about">حول التطبيق</string>
     <string name="settings_advanced">إعدادات متقدمة</string>
     <string name="help_blank_q">شاشة السيارة لا تعرض شيئًا</string>

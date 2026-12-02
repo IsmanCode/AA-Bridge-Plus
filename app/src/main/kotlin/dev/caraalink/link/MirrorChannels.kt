@@ -18,10 +18,44 @@ data class CaptureConfig(
     /** CarbitLink sizes go down to a multiple of 16. QDLink only rounds to even. */
     val align: Int = 16,
 ) {
-    val encodeWidth get() = width and (align - 1).inv()
-    val encodeHeight get() = height and (align - 1).inv()
+    /**
+     * Aligned encode dimensions, capped to [MAX_ENCODE_WIDTH] × [MAX_ENCODE_HEIGHT].
+     * Scaling preserves aspect ratio; both axes are rounded down to the nearest
+     * [align] boundary so the H.264 encoder never receives odd-sized input.
+     * The same values are echoed back to the car in the CONFIG_CAPTURE reply,
+     * so the car always knows the actual encode size.
+     */
+    val encodeWidth: Int get() {
+        val w = width and (align - 1).inv()
+        val s = capScale()
+        return if (s >= 1f) w else ((w * s).toInt() and (align - 1).inv()).coerceAtLeast(align)
+    }
+    val encodeHeight: Int get() {
+        val h = height and (align - 1).inv()
+        val s = capScale()
+        return if (s >= 1f) h else ((h * s).toInt() and (align - 1).inv()).coerceAtLeast(align)
+    }
+
+    /**
+     * Scale factor needed to fit aligned dimensions within the encode cap.
+     * Returns 1.0 when the car's requested size is already within limits.
+     */
+    private fun capScale(): Float {
+        val w = (width and (align - 1).inv()).coerceAtLeast(1)
+        val h = (height and (align - 1).inv()).coerceAtLeast(1)
+        return minOf(MAX_ENCODE_WIDTH.toFloat() / w, MAX_ENCODE_HEIGHT.toFloat() / h, 1f)
+    }
 
     companion object {
+        /**
+         * Hard cap on encode resolution. Keeps H.264 encoding within budget
+         * on mid-range phones: 832 × 480 = ~400k pixels vs 1920 × 480 = ~920k.
+         * 832 is divisible by 16 (clean macroblock boundary) and matches the
+         * aspect ratio of a wide CarbitLink panel better than 800 × 480.
+         */
+        const val MAX_ENCODE_WIDTH = 832
+        const val MAX_ENCODE_HEIGHT = 480
+
         fun parse(b: ByteArray): CaptureConfig {
             val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
             val w = bb.short.toInt() and 0xFFFF
@@ -89,15 +123,28 @@ private fun req(type: Int, body: ByteArray?): ByteArray {
 /** Splits a byte stream into 8-byte-head (`short type, short len, int token`) messages. */
 private class ReqFramer {
     private var buf = ByteArray(0)
+    private var pos = 0
+
     fun feed(data: ByteArray, onMessage: (type: Int, body: ByteArray) -> Unit) {
-        buf += data
-        while (buf.size >= 8) {
-            val bb = ByteBuffer.wrap(buf, 0, 8).order(ByteOrder.LITTLE_ENDIAN)
-            val type = bb.getShort(0).toInt() and 0xFFFF
-            val len = bb.getShort(2).toInt() and 0xFFFF
-            if (buf.size < 8 + len) return
-            val body = buf.copyOfRange(8, 8 + len)
-            buf = buf.copyOfRange(8 + len, buf.size)
+        // Single allocation: compact leftover + append, instead of buf += data which copies
+        // the entire accumulated buffer on every call.
+        val remaining = buf.size - pos
+        buf = if (remaining > 0) {
+            ByteArray(remaining + data.size).also {
+                System.arraycopy(buf, pos, it, 0, remaining)
+                System.arraycopy(data, 0, it, remaining, data.size)
+            }
+        } else {
+            data  // fresh copy from caller; safe to alias until next feed()
+        }
+        pos = 0
+        while (buf.size - pos >= 8) {
+            // Read little-endian short directly — avoids a ByteBuffer allocation per message.
+            val type = (buf[pos].toInt() and 0xFF) or ((buf[pos + 1].toInt() and 0xFF) shl 8)
+            val len  = (buf[pos + 2].toInt() and 0xFF) or ((buf[pos + 3].toInt() and 0xFF) shl 8)
+            if (buf.size - pos < 8 + len) break
+            val body = buf.copyOfRange(pos + 8, pos + 8 + len)
+            pos += 8 + len
             onMessage(type, body)
         }
     }

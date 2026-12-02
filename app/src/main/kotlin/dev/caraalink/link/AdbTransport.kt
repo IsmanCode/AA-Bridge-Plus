@@ -166,22 +166,34 @@ class AdbTransport(
         // 16 KB = the accessory driver's bulk buffer; the probe that worked live used this size.
         val buffer = ByteArray(16 * 1024)
         var pending = ByteArray(0)
+        var pendingOff = 0
         var reason = "eof"
         try {
             while (running.get()) {
                 val n = conn.input.read(buffer)
                 if (n < 0) break
                 if (n == 0) continue
-                pending += buffer.copyOfRange(0, n)
+                // Single allocation: compact leftover + new data, instead of pending += copyOfRange
+                // which copies the entire accumulated buffer on every read.
+                val remaining = pending.size - pendingOff
+                pending = if (remaining > 0) {
+                    ByteArray(remaining + n).also {
+                        System.arraycopy(pending, pendingOff, it, 0, remaining)
+                        System.arraycopy(buffer, 0, it, remaining, n)
+                    }
+                } else {
+                    buffer.copyOf(n)
+                }
+                pendingOff = 0
+                val hb = ByteBuffer.wrap(pending).order(ByteOrder.LITTLE_ENDIAN)
                 while (true) {
-                    while (pending.size >= 24 && !headerValid(pending)) pending = pending.copyOfRange(1, pending.size)
-                    if (pending.size < 24) break
-                    val hb = ByteBuffer.wrap(pending, 0, 24).order(ByteOrder.LITTLE_ENDIAN)
-                    val len = hb.getInt(12)
-                    if (len < 0 || pending.size < 24 + len) break
-                    val payload = pending.copyOfRange(24, 24 + len)
-                    handlePacket(hb.getInt(0), hb.getInt(4), hb.getInt(8), payload)
-                    pending = pending.copyOfRange(24 + len, pending.size)
+                    while (pending.size - pendingOff >= 24 && !headerValid(hb, pendingOff)) pendingOff++
+                    if (pending.size - pendingOff < 24) break
+                    val len = hb.getInt(pendingOff + 12)
+                    if (len < 0 || pending.size - pendingOff < 24 + len) break
+                    val payload = pending.copyOfRange(pendingOff + 24, pendingOff + 24 + len)
+                    handlePacket(hb.getInt(pendingOff), hb.getInt(pendingOff + 4), hb.getInt(pendingOff + 8), payload)
+                    pendingOff += 24 + len
                 }
             }
         } catch (e: IOException) {
@@ -257,14 +269,13 @@ class AdbTransport(
             }
         } catch (e: IOException) {
             logger.log("write failed: ${e.message}")
-            Thread { stop("write failed: ${e.message}") }.start()
+            // Guard against spawning a thread per failure when the socket is already dead.
+            if (running.get()) Thread { stop("write failed: ${e.message}") }.start()
         }
     }
 
-    private fun headerValid(b: ByteArray): Boolean {
-        val bb = ByteBuffer.wrap(b, 0, 24).order(ByteOrder.LITTLE_ENDIAN)
-        return bb.getInt(20) == bb.getInt(0) xor -1
-    }
+    private fun headerValid(bb: ByteBuffer, offset: Int): Boolean =
+        bb.getInt(offset + 20) == bb.getInt(offset) xor -1
 
     private fun ascii(b: ByteArray) = String(b, Charsets.US_ASCII)
 

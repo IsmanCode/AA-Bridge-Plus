@@ -34,6 +34,7 @@ import dev.caraalink.link.QdTransport
 import dev.caraalink.link.SocketTransport
 import dev.caraalink.wireless.CarHello
 import dev.caraalink.wireless.CarMatch
+import dev.caraalink.wireless.HotspotLink
 import dev.caraalink.wireless.NearbyDevice
 import dev.caraalink.wireless.RememberedCar
 import dev.caraalink.wireless.WirelessLink
@@ -79,6 +80,7 @@ class UsbLinkForegroundService : Service() {
     private val wirelessLog by lazy { DiagnosticLogger(this, "wireless") }
     private val phoneLog by lazy { DiagnosticLogger(this, "phone") }
     private var wirelessLink: WirelessLink? = null
+    private var hotspotLink: HotspotLink? = null
     private var wirelessTarget: RememberedCar? = null
     private var connectingTo: String? = null
     private var carHost: Pair<String, InetAddress?>? = null
@@ -155,6 +157,8 @@ class UsbLinkForegroundService : Service() {
                     ?: AppSettings.wirelessCar(this)
                 beginWireless(target)
             }
+            ACTION_START_HOTSPOT -> beginHotspot()
+            ACTION_ENABLE_MIRROR -> beginMirror()
             ACTION_STOP -> {
                 Log.i(TAG, "onStartCommand: ACTION_STOP")
                 stopping = true
@@ -426,19 +430,24 @@ class UsbLinkForegroundService : Service() {
         override fun onWifiOff() = endWireless(WirelessPhase.WIFI_OFF)
     }
 
-    /** Our own name first; CarbitLink's only if the car hasn't connected back within 3 s. */
-    private fun sendHello(host: String, local: InetAddress?) {
+    /**
+     * Our own name first; CarbitLink's only if the car hasn't connected back within 3 s.
+     * [helloPort] defaults to CarHello.PORT (10930, used by CarbitLink/QDLink over Wi-Fi Direct).
+     * For EasyConn head units (e.g. Suzuki XL7) pass the mDNS-advertised port (typically 10931)
+     * instead — they don't listen on 10930.
+     */
+    private fun sendHello(host: String, local: InetAddress?, helloPort: Int = CarHello.PORT) {
         Thread({
             val before = SocketTransport.accepted
             for ((label, pkg) in listOf("own" to packageName, "carbitlink" to CarHello.CARBITLINK_PACKAGE)) {
-                val answered = CarHello.send(host, local, pkg)
+                val answered = CarHello.send(host, local, pkg, helloPort)
                 val until = android.os.SystemClock.elapsedRealtime() + HELLO_WAIT_MS
                 while (SocketTransport.accepted == before && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(100)
                 if (SocketTransport.accepted > before) {
                     wirelessLog.log("hello answered: $label (reply=$answered)")
                     return@Thread
                 }
-                wirelessLog.log("hello as $label: no connect-back (reply=$answered)")
+                wirelessLog.log("hello as $label: no connect-back (reply=$answered, port=$helloPort)")
             }
             handler.post { if (carHost?.first == host) onAttemptFailed() }
         }, "car-hello").start()
@@ -459,10 +468,18 @@ class UsbLinkForegroundService : Service() {
     }
 
     private fun onWirelessStreaming() {
-        val target = wirelessTarget ?: return
+        // Cancel the search/connect timeout unconditionally — hotspot mode also arms it,
+        // but onWirelessStreaming() was previously returning early (target == null) before
+        // reaching cancelWirelessTimeout(), so the timeout fired 30 s later and killed the session.
         cancelWirelessTimeout()
         reconnectUntil = 0L
         wirelessStreamed = true
+        val target = wirelessTarget ?: run {
+            // Hotspot mode: connected but no named/addressed car to persist.
+            ConnectionStateHolder.update { it.copy(wireless = WirelessPhase.IDLE, suggestion = null) }
+            wirelessLog.log("hotspot streaming")
+            return
+        }
         AppSettings.setWirelessCar(this, target)
         ConnectionStateHolder.update { it.copy(wireless = WirelessPhase.IDLE, suggestion = null) }
         wirelessLog.log("streaming to '${target.name}' -- remembered")
@@ -471,7 +488,8 @@ class UsbLinkForegroundService : Service() {
     /** The car closed its connections; a group that is still up gets a fresh session and one more hello. */
     private fun onWirelessSessionEnded(reason: String) {
         session = null
-        if (stopping || wirelessLink == null) return
+        // wirelessLink is null in hotspot mode; check hotspotLink too so reconnect works for both paths.
+        if (stopping || (wirelessLink == null && hotspotLink == null)) return
         wirelessLog.log("wireless session ended: $reason")
         val host = carHost ?: return
         startWirelessSession()
@@ -480,9 +498,88 @@ class UsbLinkForegroundService : Service() {
 
     private fun endWireless(phase: WirelessPhase) {
         wirelessLog.log("wireless ended: $phase")
-        ConnectionStateHolder.update { it.copy(wireless = phase) }
+        val msg = when (phase) {
+            WirelessPhase.FAILED -> getString(R.string.error_no_connect_back)
+            WirelessPhase.NOT_FOUND -> getString(R.string.error_not_found_timeout)
+            else -> null
+        }
+        ConnectionStateHolder.update { it.copy(wireless = phase, errorMessage = msg) }
         stopping = true
         stopSelfCleanly()
+    }
+
+    /**
+     * Promotes the foreground service type to include [mediaProjection] so
+     * [PhoneMirrorView] can call [MediaProjection.createVirtualDisplay].
+     * Then creates the live [MediaProjection] from the stored consent token
+     * and stores it in [MediaProjectionHolder] for [CarSession] to consume.
+     *
+     * Safe to call when the service is already foreground with another type —
+     * Android merges the type flags. If the consent token has expired the
+     * mirror is disabled so [MainActivity] can re-request it next time.
+     */
+    private fun beginMirror() {
+        val holder = dev.caraalink.mirror.MediaProjectionHolder
+        val resultData = holder.resultData ?: return
+        try {
+            val notification = buildNotification(ConnectionStateHolder.snapshot)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                )
+            }
+            val mgr = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            holder.projection = mgr.getMediaProjection(holder.resultCode, resultData)
+            phoneLog.log("phone mirror: MediaProjection created")
+        } catch (e: Exception) {
+            phoneLog.log("phone mirror: failed to create MediaProjection: $e")
+            AppSettings.setAppPanelEnabled(this, false)
+            holder.clear()
+        }
+    }
+
+    private fun beginHotspot() {
+        startForegroundWithMic(wireless = true)
+        if (ConnectionStateHolder.snapshot.link == CarLink.CABLE) {
+            wirelessLog.log("start hotspot ignored: cable session active")
+            if (session == null) stopSelfCleanly()
+            return
+        }
+        wirelessLog.log("start hotspot: searching via mDNS on local network")
+        stopping = false
+        acquireWakeLock()
+        closeWireless(disconnect = false)
+        wirelessStreamed = false
+        ConnectionStateHolder.update {
+            it.copy(
+                link = CarLink.WIRELESS,
+                wireless = WirelessPhase.SEARCHING,
+                suggestion = null,
+                phase = ConnectionPhase.DISCONNECTED,
+                target = null,
+                hotspot = true,
+            )
+        }
+        startWirelessSession(fresh = true)
+        hotspotLink = HotspotLink(this, wirelessLog, object : HotspotLink.Listener {
+            override fun onCarReachable(host: String, port: Int) {
+                carHost = host to null
+                ConnectionStateHolder.update { it.copy(wireless = WirelessPhase.CONNECTING) }
+                armWirelessTimeout(CONNECT_TIMEOUT_MS) { onAttemptFailed() }
+                // Use the mDNS-advertised port for EasyConn HUs (e.g. Suzuki XL7: port 10931),
+                // which differ from CarbitLink's fixed port 10930.
+                sendHello(host, null, port)
+            }
+            override fun onDiscoveryFailed() {
+                handler.post {
+                    ConnectionStateHolder.update { it.copy(errorMessage = getString(R.string.error_mdns_failed)) }
+                    endWireless(WirelessPhase.NOT_FOUND)
+                }
+            }
+        }).also { it.start() }
+        armWirelessTimeout(SEARCH_TIMEOUT_MS) { endWireless(WirelessPhase.NOT_FOUND) }
     }
 
     private fun closeWireless(disconnect: Boolean) {
@@ -492,6 +589,8 @@ class UsbLinkForegroundService : Service() {
             it.close()
         }
         wirelessLink = null
+        hotspotLink?.close()
+        hotspotLink = null
         wirelessTarget = null
         connectingTo = null
         carHost = null
@@ -664,7 +763,10 @@ class UsbLinkForegroundService : Service() {
         /** QDLink ignores a cable session within 6 s of the last one (Shams-eldin's Emgrand Auto, from QDLink's code). */
         private val QD_RECONNECT_DELAYS_MS = longArrayOf(6_000, 6_000, 10_000, 30_000, 60_000)
         private const val OPEN_TO_RECONNECT_ID = 4
-        private const val SEARCH_TIMEOUT_MS = 30_000L
+        // 60 s for mDNS-based hotspot search: on shared WiFi the router must forward multicast
+        // packets, which can be slow or unreliable. The direct-hotspot case is instant, so the
+        // extra wait costs nothing there. Wi-Fi Direct keeps the same window (unchanged above).
+        private const val SEARCH_TIMEOUT_MS = 60_000L
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val RECONNECT_WINDOW_MS = 120_000L
         private const val HELLO_WAIT_MS = 3_000L
@@ -682,7 +784,22 @@ class UsbLinkForegroundService : Service() {
             if (now < reconnectUntil) null else WirelessPhase.FAILED
 
         const val ACTION_START_WIRELESS = "dev.caraalink.service.action.START_WIRELESS"
+        const val ACTION_START_HOTSPOT = "dev.caraalink.service.action.START_HOTSPOT"
+        const val ACTION_ENABLE_MIRROR = "dev.caraalink.service.action.ENABLE_MIRROR"
         const val EXTRA_CAR_ADDRESS = "car_address"
         const val EXTRA_CAR_NAME = "car_name"
+
+        /**
+         * Called from [MainActivity] once the user has granted screen-capture
+         * consent. Starts (or restarts) the service with the [mediaProjection]
+         * foreground service type so [PhoneMirrorView] can call
+         * [MediaProjection.createVirtualDisplay].
+         */
+        fun enableMirror(context: Context) {
+            context.startForegroundService(
+                Intent(context, UsbLinkForegroundService::class.java)
+                    .setAction(ACTION_ENABLE_MIRROR)
+            )
+        }
     }
 }

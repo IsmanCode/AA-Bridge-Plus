@@ -240,6 +240,7 @@ class QdTransport(
     private var bitRate = 0
     private var interval = 0
     private var configured = false
+    private var cachedVideoExt: ByteArray? = null
     /** The car speaks the old `!BIN` format; QDLink then drops its JSON heartbeat. */
     @Volatile private var bin = false
     /** The car's screen capture request: QDLink sends it back, amended, as every video header. */
@@ -573,6 +574,7 @@ class QdTransport(
 
     private fun configure() {
         configured = true
+        cachedVideoExt = QdFrames.videoExt(carW, carH, encodingType, fps, bitRate, interval)
         binScreen?.let { lastCapture = Capture(it, fps, bitRate, interval) }
         logger.log("QD video: ${carW}x$carH fps=${videoFps()} bitRate=${videoBitRate()} (car asked fps=$fps bitRate=$bitRate interval=$interval type=$encodingType)")
         host.onCaptureConfig(CaptureConfig(carW, carH, videoFps(), 1, videoBitRate(), 0, 0, 0, align = 2))
@@ -658,7 +660,7 @@ class QdTransport(
         }
 
         private fun videoFrame(au: ByteArray) = QdFrames.frame(QdFrames.TYPE_VIDEO, QdFrames.FORMAT_H264, au,
-            QdFrames.videoExt(carW, carH, encodingType, fps, bitRate, interval))
+            cachedVideoExt ?: QdFrames.videoExt(carW, carH, encodingType, fps, bitRate, interval))
 
         /** The car's capture request up to 208, amended as QDLink's in-app capture does, then the AU padded to 512. */
         private fun binFrame(au: ByteArray): ByteArray {

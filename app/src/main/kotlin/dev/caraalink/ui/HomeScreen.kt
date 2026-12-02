@@ -18,15 +18,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.caraalink.R
 import dev.caraalink.aa.AndroidAutoServer
+import dev.caraalink.mirror.RightPanelShortcutsActivity
 import dev.caraalink.connection.CarLink
 import dev.caraalink.connection.ConnectionSnapshot
 import dev.caraalink.connection.ConnectionStateHolder
@@ -94,18 +98,25 @@ private fun rememberConnection(): ConnectionSnapshot {
     return snapshot
 }
 
-/** The wordmark on screens without the settings gear. */
+/** The wordmark on screens without the settings gear (setup, etc.) — includes the lang toggle. */
 @Composable
 fun BrandBar(modifier: Modifier = Modifier) {
-    Column(modifier.padding(horizontal = 24.dp, vertical = 18.dp)) {
-        Text(
-            stringResource(R.string.app_name).uppercase(),
-            color = Dash.Teal,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.5.sp,
-        )
-        Byline()
+    Row(
+        modifier.padding(horizontal = 24.dp, vertical = 18.dp).fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column {
+            Text(
+                stringResource(R.string.app_name).uppercase(),
+                color = Dash.Teal,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.5.sp,
+            )
+            Byline()
+        }
+        LangToggleButton()
     }
 }
 
@@ -114,6 +125,14 @@ fun startWireless(context: Context, address: String? = null, name: String? = nul
     val intent = Intent(context, UsbLinkForegroundService::class.java).setAction(UsbLinkForegroundService.ACTION_START_WIRELESS)
     if (address != null) intent.putExtra(UsbLinkForegroundService.EXTRA_CAR_ADDRESS, address).putExtra(UsbLinkForegroundService.EXTRA_CAR_NAME, name)
     context.startForegroundService(intent)
+}
+
+/** Starts the hotspot/local-network search via mDNS. */
+fun startHotspot(context: Context) {
+    context.startForegroundService(
+        Intent(context, UsbLinkForegroundService::class.java)
+            .setAction(UsbLinkForegroundService.ACTION_START_HOTSPOT)
+    )
 }
 
 private fun retryWireless(context: Context, connection: ConnectionSnapshot) {
@@ -128,6 +147,7 @@ private fun stopLink(context: Context) {
 @Composable
 fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupportBanner: Boolean, onOpenSupport: () -> Unit) {
     val context = LocalContext.current
+    var showSplitDialog by remember { mutableStateOf(false) }
     val serverRunning = rememberServerRunning()
     val connection = rememberConnection()
     val carConnected = connection.phase.isCarConnected()
@@ -135,6 +155,15 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupport
     val searchName = carToRetry(connection, AppSettings.wirelessCar(context))?.name
     val carName = connection.carName ?: searchName ?: stringResource(R.string.state_connected)
     val alert = state == HomeState.NEEDS_TAP || state == HomeState.NOT_FOUND || state == HomeState.WIFI_OFF
+
+    // One-shot: show the error toast and immediately clear it so it won't repeat on recompose.
+    val errorMessage = connection.errorMessage
+    LaunchedEffect(errorMessage) {
+        if (errorMessage != null) {
+            Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
+            ConnectionStateHolder.update { it.copy(errorMessage = null) }
+        }
+    }
 
     Column(
         Modifier
@@ -198,8 +227,11 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupport
             if (state == HomeState.NOT_FOUND) {
                 connection.suggestion?.let { found -> Spacer(Modifier.height(18.dp)); SuggestionTile(found.name) { startWireless(context, found.address, found.name) } }
             }
+            Spacer(Modifier.height(20.dp))
+            QuickMenuRow { showSplitDialog = true }
             Spacer(Modifier.height(24.dp))
         }
+        if (showSplitDialog) SplitPanelDialog { showSplitDialog = false }
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterHorizontally)) {
                 Telltale(painterResource(R.drawable.ic_server), stringResource(R.string.tile_server), if (serverRunning) Lamp.ON else Lamp.ALERT)
@@ -232,20 +264,36 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, showSupport
 @Composable
 private fun HomeActions(state: HomeState, connection: ConnectionSnapshot, onOpenNearby: () -> Unit) {
     val context = LocalContext.current
+    var showHotspotDialog by remember { mutableStateOf(false) }
+    if (showHotspotDialog) {
+        HotspotConfirmDialog(
+            onConfirm = { showHotspotDialog = false; startHotspot(context) },
+            onDismiss = { showHotspotDialog = false },
+        )
+    }
     when (state) {
-        HomeState.READY -> GlowButton(stringResource(R.string.home_connect_wireless), onOpenNearby)
+        HomeState.READY -> {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlowButton(stringResource(R.string.home_connect_wireless), onOpenNearby, Modifier.weight(1f))
+                GlowButton(stringResource(R.string.home_connect_hotspot), { showHotspotDialog = true }, Modifier.weight(1f))
+            }
+        }
         HomeState.SEARCHING, HomeState.CONNECTING -> DashLink(stringResource(R.string.home_use_another_car), onOpenNearby)
         HomeState.CONNECTED -> if (connection.link == CarLink.WIRELESS) DashLink(stringResource(R.string.home_disconnect)) { stopLink(context) }
         HomeState.NEEDS_TAP -> AmberButton(stringResource(R.string.open_aa), { AndroidAutoServer.openSettings(context) })
         HomeState.NOT_FOUND -> {
-            GlowButton(stringResource(R.string.home_try_again), { retryWireless(context, connection) })
+            GlowButton(stringResource(R.string.home_try_again), {
+                if (connection.hotspot) startHotspot(context) else retryWireless(context, connection)
+            })
             Spacer(Modifier.height(4.dp))
             DashLink(stringResource(R.string.home_choose_car), onOpenNearby)
         }
         HomeState.WIFI_OFF -> {
             AmberButton(stringResource(R.string.home_wifi_settings), { context.startActivity(Intent(Settings.Panel.ACTION_WIFI)) })
             Spacer(Modifier.height(4.dp))
-            DashLink(stringResource(R.string.home_try_again)) { retryWireless(context, connection) }
+            DashLink(stringResource(R.string.home_try_again)) {
+                if (connection.hotspot) startHotspot(context) else retryWireless(context, connection)
+            }
         }
     }
 }
@@ -263,6 +311,114 @@ fun SendLogsLink() {
                 .onFailure { Toast.makeText(context, it.toString(), Toast.LENGTH_LONG).show() }
         }
     }
+}
+
+/** Single "Split Panel" menu tile that opens the split-panel dialog. */
+@Composable
+private fun QuickMenuRow(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, Dash.TileBorder, shape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(painterResource(R.drawable.ic_devices), contentDescription = null, tint = Dash.Teal, modifier = Modifier.size(22.dp))
+        Text(stringResource(R.string.home_split_panel), color = Dash.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.weight(1f))
+        Text("→", color = Dash.Teal, fontSize = 16.sp)
+    }
+}
+
+/** Dialog for toggling split-screen on/off and accessing panel shortcuts. */
+@Composable
+private fun SplitPanelDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(AppSettings.splitScreenEnabled(context)) }
+    val shape = RoundedCornerShape(10.dp)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.home_split_panel), color = Dash.Teal, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf(false to stringResource(R.string.home_opt_off), true to stringResource(R.string.home_opt_on)).forEach { (value, label) ->
+                        val selected = enabled == value
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .clip(shape)
+                                .background(if (selected) Dash.Teal else Dash.Tile)
+                                .border(1.dp, if (selected) Dash.Teal else Dash.TileBorder, shape)
+                                .clickable {
+                                    enabled = value
+                                    AppSettings.setSplitScreenEnabled(context, value)
+                                    AppSettings.setAppPanelEnabled(context, value)
+                                    dev.caraalink.aa.AaReconnectBus.onSplitSettingsChanged?.invoke()
+                                }
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                label,
+                                color = if (selected) androidx.compose.ui.graphics.Color(0xFF0A0E12) else Dash.Muted,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                if (enabled) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(Dash.Tile)
+                            .border(1.dp, Dash.TileBorder, shape)
+                            .clickable { context.startActivity(Intent(context, RightPanelShortcutsActivity::class.java)) }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_tune), contentDescription = null, tint = Dash.Teal, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(stringResource(R.string.home_panel_shortcuts), color = Dash.Text)
+                        Spacer(Modifier.weight(1f))
+                        Text("→", color = Dash.Teal)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.home_action_done), color = Dash.Teal) } },
+    )
+}
+
+/** Confirmation dialog shown before starting a Hotspot/Wi-Fi connection. */
+@Composable
+private fun HotspotConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = {
+            Text(
+                stringResource(R.string.hotspot_confirm_message),
+                style = MaterialTheme.typography.bodyLarge,
+                color = Dash.Text,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.hotspot_confirm_ok), color = Dash.Teal)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.hotspot_confirm_cancel), color = Dash.Muted)
+            }
+        },
+    )
 }
 
 /** A device with the remembered car's name, one tap away. */

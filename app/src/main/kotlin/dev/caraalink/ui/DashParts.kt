@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.os.LocaleListCompat
 import dev.caraalink.R
 import dev.caraalink.ui.theme.Dash
 
@@ -173,11 +175,45 @@ fun Byline(modifier: Modifier = Modifier) {
     )
 }
 
-/** "AA BRIDGE" wordmark with the settings gear. */
+/** EN ↔ ID pill button — switches app locale via AppCompatDelegate (requires AppCompatActivity). */
+@Composable
+fun LangToggleButton() {
+    val locales = AppCompatDelegate.getApplicationLocales()
+    // If no explicit locale is set, fall back to the device's system locale.
+    val effectiveLang = if (locales.isEmpty) java.util.Locale.getDefault().language
+                        else locales[0]?.language ?: java.util.Locale.getDefault().language
+    val isIndonesian = effectiveLang == "in"
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Dash.Tile)
+            .border(1.dp, Dash.TileBorder, RoundedCornerShape(8.dp))
+            .clickable {
+                AppCompatDelegate.setApplicationLocales(
+                    // Always set an explicit tag — never fall back to system default,
+                    // which would silently stay Indonesian on Indonesian-system phones.
+                    if (isIndonesian) LocaleListCompat.forLanguageTags("en")
+                    else LocaleListCompat.forLanguageTags("in")
+                )
+            }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (isIndonesian) "EN" else "ID",
+            color = Dash.Teal,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 1.sp,
+        )
+    }
+}
+
+/** "AA BRIDGE" wordmark with the settings gear and language toggle. */
 @Composable
 fun DashTopBar(onOpenSettings: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 8.dp),
+        Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -185,8 +221,11 @@ fun DashTopBar(onOpenSettings: () -> Unit) {
             Text(stringResource(R.string.app_name).uppercase(), color = Dash.Teal, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.5.sp)
             Byline()
         }
-        IconButton(onClick = onOpenSettings) {
-            Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.settings), tint = Dash.Teal)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LangToggleButton()
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.settings), tint = Dash.Teal)
+            }
         }
     }
 }

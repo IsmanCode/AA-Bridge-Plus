@@ -187,4 +187,150 @@ object AppSettings {
 
     fun updateAutoCheck(context: Context): Boolean =
         prefs(context).getBoolean("update_auto_check", true)
+
+    /** True once we have shown the "disable battery optimisation" system prompt. */
+    fun batteryOptAsked(context: Context): Boolean = prefs(context).getBoolean("battery_opt_asked", false)
+    fun setBatteryOptAsked(context: Context) = prefs(context).edit().putBoolean("battery_opt_asked", true).apply()
+
+    // ── Split screen ──────────────────────────────────────────────────────────
+
+    /** True when the car screen should be split into an AA panel and a second panel. */
+    fun splitScreenEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("split_screen_enabled", false)
+
+    /**
+     * Fraction of the screen width given to the AA (left) panel, 0.2–0.8.
+     * Defaults to 0.6 (60 % AA / 40 % second panel).
+     * Updated live as the user drags the divider.
+     */
+    fun splitScreenRatio(context: Context): Float =
+        prefs(context).getFloat("split_screen_ratio", 0.6f)
+
+    fun setSplitScreenRatio(context: Context, ratio: Float) =
+        prefs(context).edit().putFloat("split_screen_ratio", ratio).apply()
+
+    fun setSplitScreenEnabled(context: Context, enabled: Boolean) =
+        prefs(context).edit().putBoolean("split_screen_enabled", enabled).apply()
+
+    /**
+     * When true, the right panel (app panel / WebView) is on the LEFT and
+     * Android Auto is on the RIGHT. Default false (AA left, app panel right).
+     */
+    fun splitSwapped(context: Context): Boolean =
+        prefs(context).getBoolean("split_swapped", false)
+
+    fun setSplitSwapped(context: Context, swapped: Boolean) =
+        prefs(context).edit().putBoolean("split_swapped", swapped).apply()
+
+    fun setAaFillMode(context: Context, mode: AaFillMode) =
+        prefs(context).edit().putString("aa_fill_mode", when (mode) {
+            AaFillMode.FILL -> "fill"
+            AaFillMode.FIT -> "fit"
+        }).apply()
+
+    fun setFrameRate(context: Context, fps: Int) =
+        prefs(context).edit().putString("video_frame_rate", fps.toString()).apply()
+
+    // ── App panel (right panel) ───────────────────────────────────────────────
+
+    /**
+     * True when the right split panel should show the independent app panel
+     * ([dev.caraalink.mirror.SecondaryDisplayView] with
+     * [dev.caraalink.mirror.RightPanelPresentation] as its default home screen).
+     */
+    fun appPanelEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("phone_mirror_enabled", false)
+
+    fun setAppPanelEnabled(context: Context, enabled: Boolean) =
+        prefs(context).edit().putBoolean("phone_mirror_enabled", enabled).apply()
+
+    // ── WebView session persistence ───────────────────────────────────────────
+
+    /** URL of the last WebView opened in the right panel; null when home grid is shown. */
+    fun lastWebViewUrl(context: Context): String? = prefs(context).getString("last_webview_url", null)
+    fun setLastWebViewUrl(context: Context, url: String?) =
+        prefs(context).edit().putString("last_webview_url", url).apply()
+
+    // ── Right panel shortcuts ─────────────────────────────────────────────────
+
+    data class ShortcutDef(val label: String, val pkg: String)
+
+    /**
+     * Package → mobile web URL for every app the right panel supports.
+     * This is the single source of truth: only apps listed here can appear as
+     * shortcuts (the grid, the picker, and the migration all filter by this map).
+     */
+    val WEB_URLS = mapOf(
+        "com.google.android.youtube"              to "https://m.youtube.com",
+        "com.google.android.googlequicksearchbox" to "https://www.google.com",
+        "com.spotify.music"                       to "https://open.spotify.com",
+        "com.netflix.mediaclient"                 to "https://www.netflix.com",
+        "com.twitter.android"                     to "https://x.com",
+        "com.instagram.android"                   to "https://www.instagram.com",
+        "com.facebook.katana"                     to "https://m.facebook.com",
+        "com.google.android.apps.youtube.music"   to "https://music.youtube.com",
+        "com.amazon.mShop.android.shopping"       to "https://m.amazon.com",
+    )
+
+    /**
+     * Ordered list of app shortcuts shown in [dev.caraalink.mirror.RightPanelPresentation].
+     * Falls back to [defaultShortcuts] when no custom list has been saved yet.
+     * On every version bump, new defaults are merged in and any entry whose
+     * package is no longer in [WEB_URLS] is stripped out.
+     */
+    fun rightPanelShortcuts(context: Context): List<ShortcutDef> {
+        val p = prefs(context)
+        val pm = context.packageManager
+        val json = p.getString("right_panel_shortcuts", null)
+            ?: return defaultShortcuts().filter { pm.getLaunchIntentForPackage(it.pkg) != null }
+
+        val saved = try {
+            val arr = org.json.JSONArray(json)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                ShortcutDef(o.getString("label"), o.getString("pkg"))
+            }
+        } catch (_: Exception) {
+            return defaultShortcuts().filter { pm.getLaunchIntentForPackage(it.pkg) != null }
+        }
+
+        // On version bump: merge new defaults in, strip anything not in WEB_URLS.
+        val appliedVersion = p.getInt("shortcuts_defaults_version", 1)
+        val merged = if (appliedVersion < SHORTCUTS_DEFAULTS_VERSION) {
+            val existingPkgs = saved.map { it.pkg }.toSet()
+            val toAdd = defaultShortcuts().filter { it.pkg !in existingPkgs }
+            // Keep custom shortcuts (pkg is a URL) and known WEB_URLS entries.
+            val result = (saved + toAdd).filter { it.pkg.startsWith("http") || WEB_URLS.containsKey(it.pkg) }
+            setRightPanelShortcuts(context, result)
+            p.edit().putInt("shortcuts_defaults_version", SHORTCUTS_DEFAULTS_VERSION).apply()
+            result
+        } else {
+            saved
+        }
+
+        // Custom shortcuts (pkg starts with "http") always pass the install check.
+        return merged.filter { it.pkg.startsWith("http") || pm.getLaunchIntentForPackage(it.pkg) != null }
+    }
+
+    fun setRightPanelShortcuts(context: Context, shortcuts: List<ShortcutDef>) {
+        val arr = org.json.JSONArray()
+        shortcuts.forEach { s ->
+            arr.put(org.json.JSONObject().put("label", s.label).put("pkg", s.pkg))
+        }
+        prefs(context).edit().putString("right_panel_shortcuts", arr.toString()).apply()
+    }
+
+    private fun defaultShortcuts() = listOf(
+        ShortcutDef("YouTube",   "com.google.android.youtube"),
+        ShortcutDef("Google",    "com.google.android.googlequicksearchbox"),
+        ShortcutDef("Spotify",   "com.spotify.music"),
+        ShortcutDef("Netflix",   "com.netflix.mediaclient"),
+        ShortcutDef("Instagram", "com.instagram.android"),
+        ShortcutDef("Twitter",   "com.twitter.android"),
+        ShortcutDef("Facebook",  "com.facebook.katana"),
+        ShortcutDef("YT Music",  "com.google.android.apps.youtube.music"),
+        ShortcutDef("Amazon",    "com.amazon.mShop.android.shopping"),
+    )
+
+    private const val SHORTCUTS_DEFAULTS_VERSION = 5
 }

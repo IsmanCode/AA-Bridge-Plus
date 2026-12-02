@@ -37,6 +37,10 @@ data class ConnectionSnapshot(
     val suggestion: NearbyDevice? = null,
     /** The car the wireless search is for; kept after NOT_FOUND or FAILED so Try again retries it. */
     val target: RememberedCar? = null,
+    /** True when the current/last wireless attempt used the hotspot/mDNS path instead of Wi-Fi Direct. */
+    val hotspot: Boolean = false,
+    /** One-shot toast message set by the service on failure; UI shows it then clears it. */
+    val errorMessage: String? = null,
 )
 
 /**

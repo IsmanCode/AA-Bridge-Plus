@@ -3,10 +3,13 @@ package dev.caraalink
 import android.content.Intent
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,7 +35,7 @@ import dev.caraalink.ui.theme.AaBridgeTheme
 enum class Screen { SETUP, HOME, SETTINGS, HELP, ABOUT, NEARBY }
 
 /** The phone app: one Compose activity; also where Android sends the car's USB attach. */
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
@@ -54,7 +57,6 @@ class MainActivity : ComponentActivity() {
         dev.caraalink.diagnostics.CrashMarker.consumeLastCrash(this)?.let { summary ->
             Toast.makeText(this, "Restarted after a crash: $summary", Toast.LENGTH_LONG).show()
         }
-        dev.caraalink.update.UpdateChecker.checkIfDue(this)
         maybeAutoStartOnAttach(intent, recreated = savedInstanceState != null)
         maybeStartAaTls(intent)
         carLaunchPending = launchedByCar(intent)
@@ -185,8 +187,6 @@ class MainActivity : ComponentActivity() {
         startForegroundService(serviceIntent)
     }
 
-    // When the app is already running, picking it in the USB chooser delivers
-    // the attach intent here instead of onCreate.
     override fun onResume() {
         super.onResume()
         val helped = AppSettings.supportHelped(this)
@@ -208,6 +208,25 @@ class MainActivity : ComponentActivity() {
         val canScan = checkSelfPermission(dev.caraalink.ui.NEARBY_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (canScan && dev.caraalink.ui.shouldAutoConnect(dev.caraalink.connection.ConnectionStateHolder.snapshot, AppSettings.wirelessCar(this) != null)) {
             dev.caraalink.ui.startWireless(this)
+        }
+        maybeRequestBatteryOptExemption()
+    }
+
+    /**
+     * The foreground service uses a wake lock and must never be throttled mid-drive.
+     * Ask once to exempt AA Bridge from battery optimisation; the system shows its own
+     * dialog so we only need to trigger it — no custom UI required.
+     */
+    private fun maybeRequestBatteryOptExemption() {
+        if (AppSettings.batteryOptAsked(this)) return
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        AppSettings.setBatteryOptAsked(this)
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"))
+            )
         }
     }
 

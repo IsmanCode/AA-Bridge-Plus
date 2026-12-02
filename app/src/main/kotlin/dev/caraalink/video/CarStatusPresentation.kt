@@ -1,5 +1,6 @@
 package dev.caraalink.video
 
+import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
 import android.content.res.ColorStateList
@@ -68,10 +69,41 @@ class CarStatusPresentation(
             CarScreen.CLOSED -> column.addView(openButton(), spaced())
             CarScreen.SUPPORT -> Unit
         }
-        setContentView(FrameLayout(context).apply {
+        val root = FrameLayout(context).apply {
             setBackgroundColor(BACKGROUND)
             addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        })
+            addView(gearButton(this), FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START,
+            ).apply { val m = dp(14); setMargins(m, m, m, m) })
+        }
+        setContentView(root)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun gearButton(root: FrameLayout): View = TextView(context).apply {
+        text = "⚙"
+        textSize = 20f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.parseColor("#5EEAD4"))
+        gravity = Gravity.CENTER
+        val pad = dp(10)
+        setPadding(pad, pad, pad, pad)
+        background = GradientDrawable().apply {
+            setColor(Color.argb(180, 10, 14, 18))
+            cornerRadius = dp(40).toFloat()
+        }
+        isClickable = true
+        setOnClickListener {
+            var overlay: HuSettingsOverlay? = null
+            overlay = HuSettingsOverlay(
+                context = context,
+                onDismiss = { root.removeView(overlay) },
+                // No active AA session — settings persist and apply on next connect
+                onSplitChanged = {},
+                onVideoSettingChanged = {},
+            )
+            root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
     }
 
     private fun text(res: Int, size: Float, color: Int, bold: Boolean = false) = TextView(context).apply {

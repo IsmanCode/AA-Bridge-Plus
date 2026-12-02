@@ -352,6 +352,11 @@ class CarSession(
             // A warm restart needs a moment for gearhead to tear down the old session.
             aaWatchdog.postDelayed({ if (mayAutoOpenAa(released, display.screen)) openAndroidAuto() }, 1500)
         }
+        dev.caraalink.aa.AaReconnectBus.onSplitSettingsChanged = {
+            logger.log("split panel settings changed -- reloading HU layout")
+            currentSecondaryView?.release()
+            showAaSurface()
+        }
         val config = dev.caraalink.aa.AaServiceDiscovery.configFromSettings(context)
         val fillMode = dev.caraalink.settings.AppSettings.aaFillMode(context)
         logger.log(
@@ -364,15 +369,55 @@ class CarSession(
         // A restart dismisses the old presentation while staying in AA; only a real exit
         // (showStatus sets mode away from AA first) should stop the probe in onSurface(null).
         val myProbe = dev.caraalink.aa.AaSessionProbe.active
+        val splitEnabled = dev.caraalink.settings.AppSettings.splitScreenEnabled(context)
+        val splitRatio = if (splitEnabled) dev.caraalink.settings.AppSettings.splitScreenRatio(context) else 0f
+        val appPanelEnabled = splitEnabled && dev.caraalink.settings.AppSettings.appPanelEnabled(context)
+        currentSecondaryView = null
+        // Captured per showAaSurface() call so the old onSurface(null) closure
+        // cannot stop a decoder that belongs to a newer call (hot-reload race).
+        var myDecoder: dev.caraalink.aa.AaVideoDecoder? = null
         display.showAa(
             videoWidth = config.resolution.width,
             videoHeight = config.resolution.height,
             widthMargin = config.widthMargin,
             heightMargin = config.heightMargin,
+            splitRatio = splitRatio,
+            onSplitRatioChanged = { newRatio ->
+                dev.caraalink.settings.AppSettings.setSplitScreenRatio(context, newRatio)
+            },
+            onCollapse = { rightPanelTakingOver ->
+                currentSecondaryView?.release()
+                if (rightPanelTakingOver) {
+                    // User dragged the divider fully left so the right panel takes
+                    // the screen. Save a tiny AA ratio (~3 %) and rebuild — the AA
+                    // session keeps running and the user can drag the divider back.
+                    dev.caraalink.settings.AppSettings.setSplitScreenRatio(context, 0.03f)
+                } else {
+                    // User dragged the divider fully right: collapse to full AA.
+                    dev.caraalink.settings.AppSettings.setSplitScreenEnabled(context, false)
+                }
+                showAaSurface()
+            },
+            onSettingsNeedReload = {
+                currentSecondaryView?.release()
+                showAaSurface()
+            },
+            onRightPanel = if (appPanelEnabled) { container ->
+                val sv = dev.caraalink.mirror.SecondaryDisplayView(context)
+                currentSecondaryView = sv
+                container.addView(
+                    sv,
+                    android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            } else null,
             onSurface = { surface ->
                 if (surface != null) {
                     val dec = dev.caraalink.aa.AaVideoDecoder(config.resolution.width, config.resolution.height)
                     dec.start(surface)
+                    myDecoder = dec
                     aaDecoder = dec
                     myProbe?.attachVideoSink { ts, nal -> aaDecoder?.feed(ts, nal) }
                 } else {
@@ -382,8 +427,14 @@ class CarSession(
                     ) {
                         myProbe?.stop()
                     }
-                    aaDecoder?.stop()
-                    aaDecoder = null
+                    // On hot-reload the old TextureView is destroyed AFTER the new surface
+                    // is already up: only stop the decoder this closure owns, not the new one.
+                    val dec = myDecoder
+                    if (dec != null) {
+                        dec.stop()
+                        myDecoder = null
+                        if (aaDecoder === dec) aaDecoder = null
+                    }
                 }
             },
             onTouch = { pointers, actionIndex, action ->
@@ -400,7 +451,13 @@ class CarSession(
         CarScreenInfo.update(config.width, config.height)
         val fps = if (config.wantFps > 0) config.wantFps else 30
         // The car's own request, as CarbitLink sends it; the setting only covers a car that asks for none.
-        val bitRate = if (config.bitRate > 0) config.bitRate else dev.caraalink.settings.AppSettings.videoBitrateKbps(context) * 1000
+        // Scale the bitrate proportionally when the resolution is capped: a 1920×480 → 832×480
+        // downscale carries ~43 % of the original pixels, so ~43 % bitrate is sufficient and
+        // reduces USB write pressure without touching quality-per-pixel.
+        val rawBitRate = if (config.bitRate > 0) config.bitRate else dev.caraalink.settings.AppSettings.videoBitrateKbps(context) * 1000
+        val origPixels = config.width.coerceAtLeast(1).toLong() * config.height.coerceAtLeast(1)
+        val encPixels  = config.encodeWidth.toLong() * config.encodeHeight
+        val bitRate = (rawBitRate * (encPixels.toFloat() / origPixels).coerceIn(0.1f, 1f)).toInt()
         // The dongle re-sends this CONFIG_CAPTURE control message on its own
         // periodically -- not just on an actual resolution/orientation change
         // -- confirmed from a real log: it showed up twice (~9s apart) during
@@ -416,8 +473,13 @@ class CarSession(
             return
         }
         lastBitRate = bitRate
+        val encW = config.encodeWidth
+        val encH = config.encodeHeight
+        if (encW != config.width || encH != config.height) {
+            logger.log("encode capped: car=${config.width}x${config.height} → encode=${encW}x${encH} bitrate=${rawBitRate}→${bitRate}bps")
+        }
         encoder?.release()
-        val enc = CarVideoEncoder(config.encodeWidth, config.encodeHeight, fps, bitRate, ::onEncodedFrame, logger::log)
+        val enc = CarVideoEncoder(encW, encH, fps, bitRate, ::onEncodedFrame, logger::log)
         try {
             enc.start()
         } catch (e: Exception) {
@@ -430,7 +492,9 @@ class CarSession(
             pullQueue.clear()
         }
         encoder = enc
-        display.attach(enc.inputSurface, config.encodeWidth, config.encodeHeight)
+        // nativeW/nativeH = car's actual screen size; the DPI is calibrated for it so the
+        // hardware upscaler on the car side renders UI at the right apparent density.
+        display.attach(enc.inputSurface, encW, encH, config.width, config.height)
         // First point the car display exists; once per session, since every CONFIG_CAPTURE lands here.
         if (!autoLaunchedAa) {
             autoLaunchedAa = true
@@ -446,6 +510,7 @@ class CarSession(
     }
 
     @Volatile private var autoLaunchedAa = false
+    private var currentSecondaryView: dev.caraalink.mirror.SecondaryDisplayView? = null
 
     override fun onStartVideo(): Boolean {
         encoder?.requestKeyFrame()
@@ -579,7 +644,7 @@ class CarSession(
     companion object {
         private const val TAG = "CarSession"
         private const val APPSTATUS_BACKGROUND = 0x20030
-        private const val MAX_PULL_QUEUE = 2
+        private const val MAX_PULL_QUEUE = 3
         private const val ENCODER_STALL_MS = 200L
         /** A frame queued longer than this means the car fell behind: skip ahead to a fresh keyframe. */
         private const val MAX_PUSH_LAG_MS = 150L

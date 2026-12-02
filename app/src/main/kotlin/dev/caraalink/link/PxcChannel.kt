@@ -30,7 +30,7 @@ class PxcChannel(
 
     override fun onClose(stream: MirrorStream) {
         buffers.remove(stream.localId)
-        if (channelOf.remove(stream.localId) == P2C_CHANNEL) stopHeartbeat(stream)
+        if (channelOf.remove(stream.localId) == P2C_CHANNEL) stopHeartbeat()
     }
 
     private var heartbeat: Thread? = null
@@ -62,28 +62,42 @@ class PxcChannel(
         }, "PxcHeartbeat").also { it.isDaemon = true; it.start() }
     }
 
-    private fun stopHeartbeat(stream: MirrorStream) {
+    private fun stopHeartbeat() {
         heartbeat?.interrupt()
         heartbeat = null
     }
 
     override fun onData(stream: MirrorStream, data: ByteArray) {
-        var buf = (buffers[stream.localId] ?: ByteArray(0)) + data
-        while (buf.size >= 16) {
-            val bb = ByteBuffer.wrap(buf, 0, 16).order(ByteOrder.LITTLE_ENDIAN)
-            val cmd = bb.getInt(0)
-            val total = bb.getInt(4)
-            if (cmd xor total != bb.getInt(8) || total < 16) {
-                logger.log("PXC bad head on ${stream.localId}, dropping ${buf.size} bytes")
-                buf = ByteArray(0)
+        val existing = buffers[stream.localId] ?: ByteArray(0)
+        // Single allocation: compact existing remainder + new data.
+        var buf = if (existing.isNotEmpty()) {
+            ByteArray(existing.size + data.size).also {
+                System.arraycopy(existing, 0, it, 0, existing.size)
+                System.arraycopy(data, 0, it, existing.size, data.size)
+            }
+        } else {
+            data
+        }
+        var pos = 0
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+        while (buf.size - pos >= 16) {
+            val cmd   = bb.getInt(pos)
+            val total = bb.getInt(pos + 4)
+            if (cmd xor total != bb.getInt(pos + 8) || total < 16) {
+                logger.log("PXC bad head on ${stream.localId}, dropping ${buf.size - pos} bytes")
+                pos = buf.size
                 break
             }
-            if (buf.size < total) break
-            val body = buf.copyOfRange(16, total)
-            buf = buf.copyOfRange(total, buf.size)
-            handle(stream, cmd, bb.getInt(12), body)
+            if (buf.size - pos < total) break
+            val body = buf.copyOfRange(pos + 16, pos + total)
+            handle(stream, cmd, bb.getInt(pos + 12), body)
+            pos += total
         }
-        buffers[stream.localId] = buf
+        buffers[stream.localId] = when {
+            pos >= buf.size -> ByteArray(0)
+            pos > 0 -> buf.copyOfRange(pos, buf.size)
+            else -> buf
+        }
     }
 
     private fun handle(stream: MirrorStream, cmd: Int, extra: Int, body: ByteArray) {
